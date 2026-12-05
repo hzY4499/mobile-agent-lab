@@ -145,6 +145,7 @@ class RunLoopTests(unittest.TestCase):
         image = png_bytes((32, 48))
         device = MagicMock()
         device.tap.return_value = True
+        device.screen_hash.return_value = 'f' * 32
 
         def screenshot():
             device.last_screenshot_stats = {'attempts': 1, 'capture_s': 0.25, 'encode_s': 0.01,
@@ -179,7 +180,7 @@ class RunLoopTests(unittest.TestCase):
             with self.assertLogs('app.run_handler', 'INFO') as logs:
                 result = handler.run('task')
             self.assertEqual(result[1], 'success')
-            self.assertEqual(sleep.call_count, 1)
+            self.assertGreaterEqual(sleep.call_count, 1)
             trajectory_file = next(Path(directory).glob('*/trajectory.pkl.gz'))
             with gzip.open(trajectory_file, 'rb') as file:
                 return pickle.load(file), logs.output
@@ -196,6 +197,8 @@ class RunLoopTests(unittest.TestCase):
         self.assertEqual(first['screenshot_capture_s'], 0.25)
         self.assertEqual((first['model_calls'], first['model_attempts']), (1, 1))
         self.assertNotIn('reflection_s', first)
+        self.assertEqual((first['wait_reason'], first['wait_polls']), ('stable', 2))
+        self.assertEqual(trajectory['timing_summary']['wait_reasons'], {'stable': 1})
         self.assertNotIn('action_s', last)
         self.assertLessEqual(first['model_call_s'], first['model_s'] + 1e-6)
         parts = sum(first[k] for k in ('screenshot_s', 'model_s', 'save_screenshot_s', 'action_s',

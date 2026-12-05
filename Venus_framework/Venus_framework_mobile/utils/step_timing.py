@@ -45,6 +45,7 @@ SEGMENT_FIELDS = (
     "reflection_judge_s",
     "reflection_retry_model_s",
     "save_screenshot_s",
+    "focus_probe_s",
     "action_s",
     "wait_s",
     "other_s",
@@ -62,6 +63,8 @@ COUNT_FIELDS = (
     "reflection_retry_calls",
     "reflection_retry_attempts",
     "reflection_retry_http_requests",
+    "wait_polls",
+    "adb_fallbacks",
 )
 
 
@@ -180,7 +183,14 @@ def summarize(timings: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
         if values:
             counts[name] = {"n": len(values), "mean": round(statistics.fmean(values), 2),
                             "max": max(values), "total": sum(values)}
-    return {"steps": len(records), "segments": segments, "counts": counts}
+    reasons: Dict[str, int] = {}
+    for t in records:
+        if isinstance(t.get("wait_reason"), str):
+            reasons[t["wait_reason"]] = reasons.get(t["wait_reason"], 0) + 1
+    summary = {"steps": len(records), "segments": segments, "counts": counts}
+    if reasons:
+        summary["wait_reasons"] = reasons
+    return summary
 
 
 def timings_from_trajectory(trajectory: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -226,10 +236,14 @@ def format_table(timings: List[Dict[str, Any]], summary: Dict[str, Any]) -> str:
     if total:
         lines.append("")
         lines.append("share of step_total_s:")
-        for name in ("screenshot_s", "model_s", "reflection_s", "save_screenshot_s", "action_s", "wait_s", "other_s"):
+        for name in ("screenshot_s", "model_s", "reflection_s", "save_screenshot_s", "focus_probe_s", "action_s",
+                     "wait_s", "other_s"):
             s = summary["segments"].get(name)
             if s:
                 lines.append(f"  {name:<24}{100 * s['total'] / total:>6.1f}%")
+    if summary.get("wait_reasons"):
+        lines.append("")
+        lines.append("wait_reason: " + ", ".join(f"{k}={v}" for k, v in sorted(summary["wait_reasons"].items())))
     if summary["counts"]:
         lines.append("")
         lines.append(f"{'count':<34}{'n':>4}{'mean':>13}{'max':>11}{'total':>11}")

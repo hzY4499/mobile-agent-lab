@@ -250,8 +250,10 @@ python batch_runner.py \
 | `reflection_s`, `reflection_judge_s`, `reflection_retry_model_s`, `reflection_rounds`, `reflection_*_calls/attempts/http_requests` | 仅 `--reflection` 开启时出现：反思整体 / 监督模型判断 / 被驳回后策略模型重试 |
 | `save_screenshot_s` | 截图落盘 |
 | `action_s` | `rsp_to_client`（adb input 等） |
-| `wait_s` | 动作后固定的 `time.sleep(2.5)` |
+| `focus_probe_s` | 仅 `stable` 模式下的启动应用动作：动作前读取前台窗口 |
+| `wait_s` | 动作后等待（见「动作后等待」）；`wait_reason` 为 `stable`/`max`/`error`/`no_baseline`/`fixed`，`wait_polls` 为轮询次数 |
 | `other_s` | 以上分段未覆盖的剩余部分（历史更新等） |
+| `adb_fallbacks` | 本步中从常驻 adb shell 回退到每命令一进程路径的命令数 |
 
 终止步（SUCCESS/CallUser 等）没有 `action_s`/`wait_s`；汇总只统计实际存在该字段的步，`n` 表示参与统计的步数。
 
@@ -264,6 +266,27 @@ python -m utils.step_timing --log main.log      # 解析日志中的 STEP_TIMING
 ```
 
 注意：轨迹是 pickle 文件，只读取自己运行产生的文件。旧轨迹没有 `timing` 字段时，仅显示 `step_time`。
+
+### 动作后等待与 adb shell 复用
+
+两项默认开启，都可在 `ep_config` 中关闭，任何错误都会回退到原有行为：
+
+```yaml
+ep_config:
+  post_action_wait:
+    mode: stable      # stable | fixed（fixed 即原来的 time.sleep(max_s)）
+    min_s: 0.3        # 至少等待
+    max_s: 2.5        # 最多等待（即原来的固定等待）
+    interval_s: 0.25  # 轮询周期
+  adb:
+    persistent_shell: true   # false = 与以前一样每条命令一个 adb 进程
+```
+
+- `stable`：动作后先等 `min_s`，然后在手机上轮询 `screencap | md5sum`（只有哈希经过 USB），连续两次哈希相同即继续。探测失败则把 `max_s` 剩余时间睡完（`wait_reason=error`）。`LaunchApp` 时只有当前台窗口（`dumpsys window | grep mCurrentFocus`）与启动前不同后的轮询才计入，避免把桌面误判为应用已稳定；拿不到启动前窗口则等满 `max_s`（`no_baseline`）。配置非法时记录警告并使用固定 2.5s。
+- `persistent_shell`：shell 命令通过一个常驻 `adb shell` 执行，以 `echo <token>:$?` 作为完成标记。shell 断开会在下一条命令时重开；单条命令失败（传输错误或非零退出码）会走原来的每命令一进程路径重试；连续 2 次 shell 失败后本次会话停用常驻 shell。
+- 文本输入：一次 round trip 内发送 `ADB_CLEAR_TEXT` 和一个整体加引号的 `ADB_INPUT_TEXT` 广播，空格与 shell 元字符可原样到达 ADBKeyboard。
+
+对比前后：同一任务分别用 `mode: fixed` + `persistent_shell: false` 与默认配置各跑一次，用 `python -m utils.step_timing` 比较 `wait_s`、`action_s`、`step_total_s`。
 
 ## 动作空间
 

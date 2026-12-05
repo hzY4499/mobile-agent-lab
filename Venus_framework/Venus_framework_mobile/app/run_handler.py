@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional
 
 from app.runtime_context import RuntimeContext
 from device.device_manager import DeviceManager
+from device.screen_wait import parse_wait_config, wait_after_action
 from policy.base_policy import BasePolicy
 from utils.pickle_utils import gzip_pickle
 from utils import step_timing
@@ -66,7 +67,12 @@ class RunHandler:
         self.device_manager = DeviceManager()
         self.device_id = device_id
         
-        if not self.device_manager.connect_device(device_id):
+        adb_options = self.ep_config.get('adb') or {}
+        persistent_shell = adb_options.get('persistent_shell', True) if isinstance(adb_options, dict) else True
+        self.wait_config, wait_error = parse_wait_config(self.ep_config.get('post_action_wait'))
+        if wait_error:
+            self.logger.warning("post_action_wait: %s; using fixed %.1fs wait", wait_error, self.wait_config.max_s)
+        if not self.device_manager.connect_device(device_id, persistent_shell=bool(persistent_shell)):
             raise ConnectionError(f"设备连接失败: {device_id}")
 
         # Create the policy and its registered processor.
@@ -161,6 +167,7 @@ class RunHandler:
         while self.runtime_context.step < self.step_limit:
             step_start_time = time.time()
             step_start_mono = step_timing.now()
+            fallbacks_before = self._adb_fallbacks()
             self.runtime_context.step += 1
             step_num = self.runtime_context.step
             self.logger.info("当前步数: %d", step_num)
@@ -285,12 +292,20 @@ class RunHandler:
                 ep_end = True
                 termination_reason = "success" if is_successful else "call_user"
             else:
+                launch = action_type == 'REOPEN' and self.wait_config.mode == 'stable'
+                focus_before = None
+                if launch:
+                    segment_start = step_timing.now()
+                    focus_before = self._probe('foreground_window')
+                    timing['focus_probe_s'] = step_timing.now() - segment_start
                 segment_start = step_timing.now()
                 success = self.rsp_to_client(action)
                 timing['action_s'] = step_timing.now() - segment_start
                 segment_start = step_timing.now()
-                time.sleep(2.5)
+                wait_result = self._post_action_wait(launch, focus_before)
                 timing['wait_s'] = step_timing.now() - segment_start
+                timing['wait_reason'] = wait_result['reason']
+                timing['wait_polls'] = wait_result['polls']
                 
                 # Update the history.
                 history_item = {
@@ -318,6 +333,9 @@ class RunHandler:
                 'timestamp': time.time(),
                 'step_time': time.time() - step_start_time
             }
+            fallbacks_after = self._adb_fallbacks()
+            if fallbacks_before is not None and fallbacks_after is not None:
+                timing['adb_fallbacks'] = fallbacks_after - fallbacks_before
             step_timing_record = self._finish_step_timing(timing, step_start_mono)
             step_data['timing'] = step_timing_record
             step_timings.append(step_timing_record)
@@ -370,6 +388,28 @@ class RunHandler:
         self.reset()
         return is_successful, termination_reason, call_user_content
 
+    def _probe(self, name: str, **kwargs) -> Optional[str]:
+        """Call a read-only device probe; anything other than a non-empty string is ``None``."""
+        try:
+            value = getattr(self.device_manager.get_device(self.device_id), name)(**kwargs)
+        except Exception:
+            return None
+        return value if isinstance(value, str) and value else None
+
+    def _adb_fallbacks(self) -> Optional[int]:
+        stats = getattr(self.device_manager.get_device(self.device_id), 'shell_stats', None)
+        value = stats.get('fallback') if isinstance(stats, dict) else None
+        return value if isinstance(value, int) else None
+
+    def _post_action_wait(self, launch: bool, focus_before: Optional[str]) -> Dict[str, Any]:
+        return wait_after_action(
+            self.wait_config,
+            screen_hash=lambda timeout: self._probe('screen_hash', timeout=timeout),
+            focus=lambda timeout: self._probe('foreground_window', timeout=timeout),
+            focus_before=focus_before,
+            launch=launch,
+        )
+
     @staticmethod
     def _call_recorder(owner):
         recorder = getattr(owner, 'call_recorder', None)
@@ -420,7 +460,8 @@ class RunHandler:
         """Close a step record. ``other_s`` is whatever the named segments do not cover."""
         total = step_timing.now() - step_start_mono
         named = sum(timing.get(k, 0.0) for k in (
-            'screenshot_s', 'model_s', 'reflection_s', 'save_screenshot_s', 'action_s', 'wait_s'))
+            'screenshot_s', 'model_s', 'reflection_s', 'save_screenshot_s', 'focus_probe_s', 'action_s',
+            'wait_s'))
         timing['step_total_s'] = total
         timing['other_s'] = max(0.0, total - named)
         return timing

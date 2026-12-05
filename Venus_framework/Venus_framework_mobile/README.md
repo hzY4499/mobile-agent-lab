@@ -250,8 +250,10 @@ Every step emits one stable JSON log line and stores the same record in the traj
 | `reflection_s`, `reflection_judge_s`, `reflection_retry_model_s`, `reflection_rounds`, `reflection_*_calls/attempts/http_requests` | Only with `--reflection`: whole reflection / supervisor model / policy retries after a rejection |
 | `save_screenshot_s` | Writing the screenshot to disk |
 | `action_s` | `rsp_to_client` (adb input etc.) |
-| `wait_s` | The fixed `time.sleep(2.5)` after the action |
+| `focus_probe_s` | App launches in `stable` mode only: reading the foreground window before the action |
+| `wait_s` | Post-action wait (see *Post-action wait*); `wait_reason` is `stable`/`max`/`error`/`no_baseline`/`fixed`, `wait_polls` the number of polls |
 | `other_s` | Whatever the segments above do not cover |
+| `adb_fallbacks` | Commands in this step that left the persistent adb shell for the old per-process path |
 
 Terminal steps (SUCCESS/CallUser) have no `action_s`/`wait_s`; summaries only aggregate steps that have a field (`n` is the number of steps used).
 
@@ -264,6 +266,27 @@ python -m utils.step_timing --log main.log      # parse STEP_TIMING lines from a
 ```
 
 Trajectories are pickles: only open files produced by your own runs. Old trajectories without `timing` show `step_time` only.
+
+### Post-action wait and adb shell reuse
+
+Both are on by default, both can be switched off in `ep_config`, and both fall back to the original behaviour on any error:
+
+```yaml
+ep_config:
+  post_action_wait:
+    mode: stable      # stable | fixed (fixed = the original time.sleep(max_s))
+    min_s: 0.3        # always wait at least this long
+    max_s: 2.5        # never wait longer than this (the original fixed wait)
+    interval_s: 0.25  # poll period
+  adb:
+    persistent_shell: true   # false = one adb process per command, as before
+```
+
+- `stable`: after an action, sleep `min_s`, then poll `screencap | md5sum` on the device (only the hash crosses USB) until two consecutive hashes match. If a probe fails, the rest of `max_s` is slept out (`wait_reason=error`). For `LaunchApp`, polls only count once the focused window (`dumpsys window | grep mCurrentFocus`) differs from the one before the launch, so the launcher is not mistaken for the settled app; with no baseline the full `max_s` is waited (`no_baseline`). An invalid config is logged and replaced by the fixed 2.5s wait.
+- `persistent_shell`: shell commands go through one long-lived `adb shell` with an `echo <token>:$?` sentinel. A dead shell is reopened on the next command; a failing command (transport error or non-zero exit) is re-run on the old per-process path; after 2 consecutive shell failures the persistent shell is disabled for the session.
+- Text input sends a single quoted `ADB_INPUT_TEXT` broadcast (preceded by `ADB_CLEAR_TEXT` in the same round trip), so spaces and shell metacharacters reach ADBKeyboard intact.
+
+Compare before/after with the timing tool: run the same task with `mode: fixed` + `persistent_shell: false` and with the defaults, then compare `wait_s`, `action_s` and `step_total_s` from `python -m utils.step_timing`.
 
 ## Action Space
 

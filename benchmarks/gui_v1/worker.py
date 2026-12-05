@@ -73,7 +73,11 @@ def run(case, rep):
     params=dict(expected['extra_body'], top_p=expected['top_p'],
                 presence_penalty=expected['presence_penalty'], seed=expected['seed'])
     handler=RunHandler(device_id=SERIAL,trace_dir=str(out/'traces'),policy_type='ui_venus_2',
-                       ep_config={'step_limit':budget['steps'],'mini_app_name':'Android App'},
+                       ep_config={'step_limit':budget['steps'],'mini_app_name':'Android App',
+                                  # adb evidence is traced via subprocess.run; keep the
+                                  # per-process path and the fixed wait for comparable runs.
+                                  'adb':{'persistent_shell':False},
+                                  'post_action_wait':{'mode':'fixed','max_s':2.5}},
                        app_mapping=mapping,model_url=config['service']['url'],
                        model_name=expected['model'],temperature=expected['temperature'],
                        n_img=config['n_img'],generation_params=params)
