@@ -5,17 +5,18 @@ class DeviceManager:
     def __init__(self):
         self.devices: Dict[str, ADBController] = {}
         
-    def connect_device(self, device_id: str) -> bool:
+    def connect_device(self, device_id: str, **controller_options) -> bool:
         """Connect a device.
         
         Args:
             device_id: Device ID (IP:port).
+            **controller_options: Passed to ``ADBController`` (e.g. ``persistent_shell``).
             
         Returns:
             Whether the connection succeeded.
         """
         try:
-            controller = ADBController(device_id)
+            controller = ADBController(device_id, **controller_options)
             self.devices[device_id] = controller
             return True
         except ConnectionError:
