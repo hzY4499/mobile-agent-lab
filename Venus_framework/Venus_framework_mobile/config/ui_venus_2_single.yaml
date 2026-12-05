@@ -5,6 +5,9 @@ ep_config:
   step_limit: 30
   purpose: ""
   mini_app_name: "Android App"
+  # Defaults shown; set mode: fixed / persistent_shell: false for the old behaviour.
+  # post_action_wait: {mode: stable, min_s: 0.3, max_s: 2.5, interval_s: 0.25}
+  # adb: {persistent_shell: true}
 
 policy:
   type: "ui_venus_2"
